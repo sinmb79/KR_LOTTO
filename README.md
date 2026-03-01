@@ -18,7 +18,12 @@
 - 과거 데이터 통계(번호 빈도, 합계 분포)
 - 간단 백테스트(오락용)
 
-## 실행
+## 가장 쉬운 실행 방법 (Windows)
+1. `setup_windows.bat` 더블클릭 (처음 1회)
+2. `run_app.bat` 더블클릭 (추천기 실행)
+3. `run_analytics.bat` 더블클릭 (분석 대시보드 실행)
+
+## 수동 실행
 ```bash
 pip install -r prototypes/lotto_mvp/requirements.txt
 streamlit run prototypes/lotto_mvp/app.py
