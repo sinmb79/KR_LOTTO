@@ -1,0 +1,205 @@
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import streamlit as st
+import plotly.express as px
+
+NUM_MIN, NUM_MAX, PICK_COUNT = 1, 45, 6
+
+
+def normalize_columns(df: pd.DataFrame) -> pd.DataFrame:
+    cols = {c.lower().strip(): c for c in df.columns}
+    required = ["n1", "n2", "n3", "n4", "n5", "n6"]
+    if not all(k in cols for k in required):
+        raise ValueError("CSV must include columns: n1..n6")
+    mapped = {k: cols[k] for k in required}
+    out = df[[mapped[k] for k in required]].copy()
+    out.columns = required
+    return out
+
+
+def validate_history(df: pd.DataFrame) -> pd.DataFrame:
+    num_cols = [f"n{i}" for i in range(1, 7)]
+    for c in num_cols:
+        df[c] = pd.to_numeric(df[c], errors="coerce")
+    df = df.dropna(subset=num_cols).copy()
+    for c in num_cols:
+        df = df[(df[c] >= NUM_MIN) & (df[c] <= NUM_MAX)]
+    df = df[df[num_cols].nunique(axis=1) == 6]
+    return df.reset_index(drop=True)
+
+
+def flat_numbers(df: pd.DataFrame) -> pd.Series:
+    return pd.Series(df[[f"n{i}" for i in range(1, 7)]].values.ravel())
+
+
+def weighted_sample(weights: np.ndarray, rng: np.random.Generator) -> list[int]:
+    nums = np.arange(NUM_MIN, NUM_MAX + 1)
+    p = weights / weights.sum()
+    picked = rng.choice(nums, size=PICK_COUNT, replace=False, p=p)
+    return sorted(picked.tolist())
+
+
+def random_pick(rng: np.random.Generator) -> list[int]:
+    return sorted(rng.choice(np.arange(NUM_MIN, NUM_MAX + 1), size=PICK_COUNT, replace=False).tolist())
+
+
+def calc_weights(df: pd.DataFrame, recent_n: int = 30, alpha_recent: float = 0.6) -> np.ndarray:
+    all_flat = flat_numbers(df)
+    all_cnt = all_flat.value_counts().reindex(range(NUM_MIN, NUM_MAX + 1), fill_value=0).astype(float)
+
+    recent_df = df.tail(max(1, min(len(df), recent_n)))
+    rec_flat = flat_numbers(recent_df)
+    rec_cnt = rec_flat.value_counts().reindex(range(NUM_MIN, NUM_MAX + 1), fill_value=0).astype(float)
+
+    # smooth
+    all_w = (all_cnt + 1.0) / (all_cnt.sum() + len(all_cnt))
+    rec_w = (rec_cnt + 1.0) / (rec_cnt.sum() + len(rec_cnt))
+    w = (1 - alpha_recent) * all_w + alpha_recent * rec_w
+    return w.values
+
+
+def condition_ok(nums: list[int], odd_min: int, odd_max: int, sum_min: int, sum_max: int, max_consec_pairs: int) -> bool:
+    odd_cnt = sum(n % 2 for n in nums)
+    s = sum(nums)
+    consec_pairs = sum(1 for i in range(len(nums) - 1) if nums[i + 1] - nums[i] == 1)
+    return odd_min <= odd_cnt <= odd_max and sum_min <= s <= sum_max and consec_pairs <= max_consec_pairs
+
+
+def constrained_pick(
+    generator,
+    odd_min: int,
+    odd_max: int,
+    sum_min: int,
+    sum_max: int,
+    max_consec_pairs: int,
+    max_tries: int = 3000,
+):
+    for _ in range(max_tries):
+        nums = generator()
+        if condition_ok(nums, odd_min, odd_max, sum_min, sum_max, max_consec_pairs):
+            return nums
+    return None
+
+
+def match_count(pick: list[int], draw: list[int]) -> int:
+    return len(set(pick) & set(draw))
+
+
+def run_backtest(df: pd.DataFrame, mode: str, train_ratio: float, random_seed: int = 42):
+    if len(df) < 20:
+        return None
+
+    split = max(10, int(len(df) * train_ratio))
+    train, test = df.iloc[:split].copy(), df.iloc[split:].copy()
+    rng = np.random.default_rng(random_seed)
+
+    num_cols = [f"n{i}" for i in range(1, 7)]
+    w = calc_weights(train)
+
+    results = []
+    for _, row in test.iterrows():
+        draw = [int(row[c]) for c in num_cols]
+        if mode == "완전 랜덤":
+            pick = random_pick(rng)
+        else:
+            pick = weighted_sample(w, rng)
+        results.append(match_count(pick, draw))
+
+    ser = pd.Series(results)
+    return {
+        "test_rounds": len(test),
+        "avg_match": ser.mean(),
+        "dist": ser.value_counts().sort_index().to_dict(),
+    }
+
+
+def main():
+    st.set_page_config(page_title="Lotto MVP", layout="wide")
+    st.title("🎟️ Lotto 추천기 MVP (오락/테스트용)")
+    st.caption("당첨 확률 향상 보장 없음. 데이터 탐색/취미용 도구입니다.")
+
+    with st.sidebar:
+        st.header("설정")
+        mode = st.selectbox("추천 모드", ["완전 랜덤", "통계 가중 랜덤", "사용자 조건 랜덤"])
+        set_count = st.slider("생성 세트 수", 1, 10, 5)
+        recent_n = st.slider("최근 회차 반영(가중 모드)", 10, 200, 30, 5)
+        alpha_recent = st.slider("최근 가중치", 0.0, 1.0, 0.6, 0.05)
+        seed = st.number_input("랜덤 시드", min_value=0, value=42, step=1)
+
+        st.subheader("사용자 조건 랜덤")
+        odd_min, odd_max = st.slider("홀수 개수", 0, 6, (2, 4))
+        sum_min, sum_max = st.slider("번호 합계", 21, 255, (100, 170))
+        max_consec_pairs = st.slider("연속번호 최대 쌍", 0, 5, 1)
+
+    uploaded = st.file_uploader("로또 이력 CSV 업로드 (n1..n6 필수)", type=["csv"])
+    if uploaded is None:
+        df_raw = pd.read_csv("prototypes/lotto_mvp/data/lotto_history_sample.csv")
+        st.info("샘플 데이터 사용 중. CSV 업로드 시 교체됩니다.")
+    else:
+        df_raw = pd.read_csv(uploaded)
+
+    try:
+        df = validate_history(normalize_columns(df_raw))
+    except Exception as e:
+        st.error(f"데이터 오류: {e}")
+        return
+
+    if len(df) < 5:
+        st.warning("유효 데이터가 너무 적습니다. 최소 5회차 이상 필요")
+        return
+
+    # stats
+    left, right = st.columns(2)
+    with left:
+        st.subheader("번호 빈도")
+        cnt = flat_numbers(df).value_counts().reindex(range(NUM_MIN, NUM_MAX + 1), fill_value=0)
+        fig = px.bar(x=cnt.index, y=cnt.values, labels={"x": "번호", "y": "출현 횟수"})
+        st.plotly_chart(fig, use_container_width=True)
+
+    with right:
+        st.subheader("합계 분포")
+        sums = df[[f"n{i}" for i in range(1, 7)]].sum(axis=1)
+        fig2 = px.histogram(sums, nbins=12, labels={"value": "합계"})
+        st.plotly_chart(fig2, use_container_width=True)
+
+    st.subheader("추천 번호")
+    rng = np.random.default_rng(int(seed))
+
+    picks = []
+    weights = calc_weights(df, recent_n=recent_n, alpha_recent=alpha_recent)
+
+    for _ in range(set_count):
+        if mode == "완전 랜덤":
+            p = random_pick(rng)
+        elif mode == "통계 가중 랜덤":
+            p = weighted_sample(weights, rng)
+        else:
+            gen = lambda: weighted_sample(weights, rng)
+            p = constrained_pick(gen, odd_min, odd_max, sum_min, sum_max, max_consec_pairs)
+            if p is None:
+                st.warning("조건이 너무 빡빡해 생성 실패. 조건을 완화하세요.")
+                break
+        picks.append(p)
+
+    if picks:
+        out_df = pd.DataFrame({"set": range(1, len(picks) + 1), "numbers": [", ".join(map(str, p)) for p in picks]})
+        st.dataframe(out_df, use_container_width=True)
+
+    st.subheader("간단 백테스트 (오락용)")
+    bt_mode = st.selectbox("백테스트 모드", ["완전 랜덤", "통계 가중 랜덤"], index=1)
+    train_ratio = st.slider("학습 구간 비율", 0.5, 0.9, 0.7, 0.05)
+    if st.button("백테스트 실행"):
+        bt = run_backtest(df, bt_mode, train_ratio, int(seed))
+        if bt is None:
+            st.warning("백테스트 데이터가 부족합니다(최소 20회차 권장).")
+        else:
+            st.write(f"테스트 회차: {bt['test_rounds']}")
+            st.write(f"평균 일치 개수: {bt['avg_match']:.3f}")
+            dist_df = pd.DataFrame({"match_count": list(bt["dist"].keys()), "rounds": list(bt["dist"].values())})
+            st.bar_chart(dist_df.set_index("match_count"))
+
+
+if __name__ == "__main__":
+    main()

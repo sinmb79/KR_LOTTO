@@ -1,0 +1,30 @@
+# Lotto MVP (취미/테스트용)
+
+오락/데이터 탐색용 로또 추천기 시제품입니다.
+
+## 기능
+- 추천 모드 3개
+  - 완전 랜덤
+  - 통계 가중 랜덤
+  - 사용자 조건 랜덤
+- 과거 데이터 통계(번호 빈도, 홀짝/합계 분포)
+- 간단 백테스트(오락용)
+
+## 실행
+```bash
+pip install -r prototypes/lotto_mvp/requirements.txt
+streamlit run prototypes/lotto_mvp/app.py
+```
+
+## 데이터 형식
+기본 CSV 경로: `prototypes/lotto_mvp/data/lotto_history_sample.csv`
+
+필수 컬럼:
+- draw_no (회차)
+- n1,n2,n3,n4,n5,n6 (당첨번호)
+- bonus (선택)
+- date (선택)
+
+## 주의
+- 당첨 확률 향상 보장 없음
+- 오락/학습용
