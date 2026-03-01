@@ -24,6 +24,11 @@ pip install -r prototypes/lotto_mvp/requirements.txt
 streamlit run prototypes/lotto_mvp/app.py
 ```
 
+분석 대시보드 실행:
+```bash
+streamlit run prototypes/lotto_mvp/analytics.py
+```
+
 ## 데이터 형식
 기본 CSV 경로: `prototypes/lotto_mvp/data/lotto_history_sample.csv`
 
