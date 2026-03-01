@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 from pathlib import Path
+from uuid import uuid4
 
 import numpy as np
 import pandas as pd
@@ -14,6 +15,31 @@ ROOT = Path(__file__).resolve().parent
 DATA_PATH = ROOT / "data" / "lotto_history_sample.csv"
 OUT_DIR = ROOT / "outputs"
 HISTORY_PATH = OUT_DIR / "saved_sets.jsonl"
+EVENTS_PATH = OUT_DIR / "events.jsonl"
+
+
+MOBILE_CSS = """
+<style>
+@media (max-width: 768px) {
+  .block-container {padding-top: 1rem; padding-left: 0.8rem; padding-right: 0.8rem;}
+  h1 {font-size: 1.6rem !important;}
+  h2 {font-size: 1.3rem !important;}
+  .stMetricValue {font-size: 1.2rem !important;}
+  .stButton button {width: 100%;}
+}
+</style>
+"""
+
+
+def log_event(name: str, **props):
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "ts": datetime.now().isoformat(timespec="seconds"),
+        "event": name,
+        "props": props,
+    }
+    with EVENTS_PATH.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(payload, ensure_ascii=False) + "\n")
 
 
 def normalize_columns(df: pd.DataFrame) -> pd.DataFrame:
@@ -122,9 +148,11 @@ def run_backtest(df: pd.DataFrame, mode: str, train_ratio: float, random_seed: i
     }
 
 
-def save_sets(mode: str, sets: list[list[int]], seed: int):
+def save_sets(mode: str, sets: list[list[int]], seed: int) -> str:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
+    share_id = uuid4().hex[:10]
     payload = {
+        "share_id": share_id,
         "ts": datetime.now().isoformat(timespec="seconds"),
         "mode": mode,
         "seed": int(seed),
@@ -132,6 +160,34 @@ def save_sets(mode: str, sets: list[list[int]], seed: int):
     }
     with HISTORY_PATH.open("a", encoding="utf-8") as f:
         f.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    return share_id
+
+
+def find_share(share_id: str):
+    if not HISTORY_PATH.exists():
+        return None
+    for ln in reversed(HISTORY_PATH.read_text(encoding="utf-8", errors="ignore").splitlines()):
+        if not ln.strip():
+            continue
+        try:
+            row = json.loads(ln)
+        except Exception:
+            continue
+        if str(row.get("share_id")) == str(share_id):
+            return row
+    return None
+
+
+def read_latest_saved():
+    if not HISTORY_PATH.exists():
+        return None
+    lines = [ln for ln in HISTORY_PATH.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip()]
+    if not lines:
+        return None
+    try:
+        return json.loads(lines[-1])
+    except Exception:
+        return None
 
 
 def build_share_text(mode: str, picks: list[list[int]]) -> str:
@@ -172,6 +228,12 @@ def show_landing(df: pd.DataFrame):
 
 def main():
     st.set_page_config(page_title="Lotto MVP", layout="wide")
+    st.markdown(MOBILE_CSS, unsafe_allow_html=True)
+
+    qp = st.query_params
+    if "pv" not in st.session_state:
+        log_event("page_view", share_id=str(qp.get("share", "")))
+        st.session_state["pv"] = True
 
     uploaded = st.file_uploader("로또 이력 CSV 업로드 (n1..n6 필수)", type=["csv"])
     if uploaded is None:
@@ -179,6 +241,7 @@ def main():
         st.info("샘플 데이터 사용 중. CSV 업로드 시 교체됩니다.")
     else:
         df_raw = pd.read_csv(uploaded)
+        log_event("upload_csv")
 
     try:
         df = validate_history(normalize_columns(df_raw))
@@ -190,7 +253,7 @@ def main():
         st.warning("유효 데이터가 너무 적습니다. 최소 5회차 이상 필요")
         return
 
-    tab_landing, tab_generator, tab_stats, tab_backtest = st.tabs(["랜딩", "추천기", "통계", "백테스트"])
+    tab_landing, tab_generator, tab_stats, tab_backtest, tab_share = st.tabs(["랜딩", "추천기", "통계", "백테스트", "공유 페이지"])
 
     with tab_landing:
         show_landing(df)
@@ -208,7 +271,6 @@ def main():
         sum_min, sum_max = st.slider("번호 합계", 21, 255, (100, 170))
         max_consec_pairs = st.slider("연속번호 최대 쌍", 0, 5, 1)
 
-    # generate picks once and reuse across tabs
     rng = np.random.default_rng(int(seed))
     picks: list[list[int]] = []
     weights = calc_weights(df, recent_n=recent_n, alpha_recent=alpha_recent)
@@ -231,18 +293,22 @@ def main():
         if picks:
             out_df = pd.DataFrame({"set": range(1, len(picks) + 1), "numbers": [", ".join(map(str, p)) for p in picks]})
             st.dataframe(out_df, use_container_width=True)
+            log_event("generate_sets", mode=mode, sets=len(picks))
 
             col1, col2, col3 = st.columns(3)
             with col1:
                 if st.button("추천 세트 저장"):
-                    save_sets(mode, picks, int(seed))
+                    share_id = save_sets(mode, picks, int(seed))
+                    log_event("save_sets", mode=mode, sets=len(picks), share_id=share_id)
                     st.success(f"저장 완료: {HISTORY_PATH}")
+                    st.code(f"?share={share_id}")
             with col2:
                 share_text = build_share_text(mode, picks)
                 st.text_area("공유용 텍스트", value=share_text, height=180)
             with col3:
                 csv_bytes = out_df.to_csv(index=False).encode("utf-8-sig")
-                st.download_button("CSV 다운로드", data=csv_bytes, file_name="lotto_recommendations.csv", mime="text/csv")
+                if st.download_button("CSV 다운로드", data=csv_bytes, file_name="lotto_recommendations.csv", mime="text/csv"):
+                    log_event("download_csv", mode=mode, sets=len(picks))
         else:
             st.info("생성된 추천 세트가 없습니다.")
 
@@ -266,6 +332,7 @@ def main():
         train_ratio = st.slider("학습 구간 비율", 0.5, 0.9, 0.7, 0.05)
         if st.button("백테스트 실행"):
             bt = run_backtest(df, bt_mode, train_ratio, int(seed))
+            log_event("run_backtest", mode=bt_mode, train_ratio=train_ratio)
             if bt is None:
                 st.warning("백테스트 데이터가 부족합니다(최소 20회차 권장).")
             else:
@@ -273,6 +340,23 @@ def main():
                 st.write(f"평균 일치 개수: {bt['avg_match']:.3f}")
                 dist_df = pd.DataFrame({"match_count": list(bt['dist'].keys()), "rounds": list(bt['dist'].values())})
                 st.bar_chart(dist_df.set_index("match_count"))
+
+    with tab_share:
+        st.subheader("오늘의 추천 공유")
+        share_id = str(st.query_params.get("share", "")).strip()
+        row = find_share(share_id) if share_id else read_latest_saved()
+        if row:
+            st.write(f"공유 ID: {row.get('share_id','(latest)')}")
+            st.write(f"생성시각: {row.get('ts')}")
+            st.write(f"모드: {row.get('mode')}")
+            share_df = pd.DataFrame({
+                "set": range(1, len(row.get("sets", [])) + 1),
+                "numbers": [", ".join(map(str, s)) for s in row.get("sets", [])],
+            })
+            st.dataframe(share_df, use_container_width=True)
+            st.text_area("공유 텍스트", value=build_share_text(str(row.get("mode")), row.get("sets", [])), height=180)
+        else:
+            st.info("아직 저장된 추천이 없습니다. 추천기 탭에서 먼저 저장해 주세요.")
 
 
 if __name__ == "__main__":

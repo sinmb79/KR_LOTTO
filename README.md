@@ -13,6 +13,8 @@
   - 통계
   - 백테스트
 - 추천 결과 저장(JSONL), 공유 텍스트, CSV 다운로드
+- 공유 페이지(저장된 추천 조회)
+- 간단 이벤트 로그(JSONL)
 - 과거 데이터 통계(번호 빈도, 합계 분포)
 - 간단 백테스트(오락용)
 
@@ -30,6 +32,10 @@ streamlit run prototypes/lotto_mvp/app.py
 - n1,n2,n3,n4,n5,n6 (당첨번호)
 - bonus (선택)
 - date (선택)
+
+## 출력 파일
+- `prototypes/lotto_mvp/outputs/saved_sets.jsonl` : 저장된 추천 세트
+- `prototypes/lotto_mvp/outputs/events.jsonl` : 방문/클릭 이벤트 로그
 
 ## 주의
 - 당첨 확률 향상 보장 없음
