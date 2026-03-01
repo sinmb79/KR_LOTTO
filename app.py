@@ -1,11 +1,19 @@
 from __future__ import annotations
 
+import json
+from datetime import datetime
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
-import streamlit as st
 import plotly.express as px
+import streamlit as st
 
 NUM_MIN, NUM_MAX, PICK_COUNT = 1, 45, 6
+ROOT = Path(__file__).resolve().parent
+DATA_PATH = ROOT / "data" / "lotto_history_sample.csv"
+OUT_DIR = ROOT / "outputs"
+HISTORY_PATH = OUT_DIR / "saved_sets.jsonl"
 
 
 def normalize_columns(df: pd.DataFrame) -> pd.DataFrame:
@@ -53,7 +61,6 @@ def calc_weights(df: pd.DataFrame, recent_n: int = 30, alpha_recent: float = 0.6
     rec_flat = flat_numbers(recent_df)
     rec_cnt = rec_flat.value_counts().reindex(range(NUM_MIN, NUM_MAX + 1), fill_value=0).astype(float)
 
-    # smooth
     all_w = (all_cnt + 1.0) / (all_cnt.sum() + len(all_cnt))
     rec_w = (rec_cnt + 1.0) / (rec_cnt.sum() + len(rec_cnt))
     w = (1 - alpha_recent) * all_w + alpha_recent * rec_w
@@ -115,27 +122,60 @@ def run_backtest(df: pd.DataFrame, mode: str, train_ratio: float, random_seed: i
     }
 
 
+def save_sets(mode: str, sets: list[list[int]], seed: int):
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "ts": datetime.now().isoformat(timespec="seconds"),
+        "mode": mode,
+        "seed": int(seed),
+        "sets": sets,
+    }
+    with HISTORY_PATH.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(payload, ensure_ascii=False) + "\n")
+
+
+def build_share_text(mode: str, picks: list[list[int]]) -> str:
+    lines = [f"🎟️ 로또 추천 ({mode})"]
+    for i, p in enumerate(picks, 1):
+        lines.append(f"{i}세트: {', '.join(map(str, p))}")
+    lines.append("※ 오락/참고용")
+    return "\n".join(lines)
+
+
+def show_landing(df: pd.DataFrame):
+    st.title("🎟️ Lotto Lab MVP")
+    st.caption("번호 추천 + 통계 + 백테스트를 한 번에 보는 테스트용 웹앱")
+
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        st.metric("지원 모드", "3개")
+    with c2:
+        st.metric("데이터 회차", f"{len(df)}")
+    with c3:
+        st.metric("번호 범위", "1~45")
+
+    st.markdown(
+        """
+### 핵심 기능
+- 완전 랜덤 / 통계 가중 / 사용자 조건 추천
+- 번호 빈도/합계 분포 시각화
+- 간단 백테스트(오락용)
+- 추천 세트 저장/공유/CSV 다운로드
+
+### 사용 안내
+1. 사이드바에서 모드/조건 설정
+2. 추천 세트 생성
+3. 공유 텍스트 복사 또는 CSV 다운로드
+"""
+    )
+
+
 def main():
     st.set_page_config(page_title="Lotto MVP", layout="wide")
-    st.title("🎟️ Lotto 추천기 MVP (오락/테스트용)")
-    st.caption("당첨 확률 향상 보장 없음. 데이터 탐색/취미용 도구입니다.")
-
-    with st.sidebar:
-        st.header("설정")
-        mode = st.selectbox("추천 모드", ["완전 랜덤", "통계 가중 랜덤", "사용자 조건 랜덤"])
-        set_count = st.slider("생성 세트 수", 1, 10, 5)
-        recent_n = st.slider("최근 회차 반영(가중 모드)", 10, 200, 30, 5)
-        alpha_recent = st.slider("최근 가중치", 0.0, 1.0, 0.6, 0.05)
-        seed = st.number_input("랜덤 시드", min_value=0, value=42, step=1)
-
-        st.subheader("사용자 조건 랜덤")
-        odd_min, odd_max = st.slider("홀수 개수", 0, 6, (2, 4))
-        sum_min, sum_max = st.slider("번호 합계", 21, 255, (100, 170))
-        max_consec_pairs = st.slider("연속번호 최대 쌍", 0, 5, 1)
 
     uploaded = st.file_uploader("로또 이력 CSV 업로드 (n1..n6 필수)", type=["csv"])
     if uploaded is None:
-        df_raw = pd.read_csv("prototypes/lotto_mvp/data/lotto_history_sample.csv")
+        df_raw = pd.read_csv(DATA_PATH)
         st.info("샘플 데이터 사용 중. CSV 업로드 시 교체됩니다.")
     else:
         df_raw = pd.read_csv(uploaded)
@@ -150,24 +190,27 @@ def main():
         st.warning("유효 데이터가 너무 적습니다. 최소 5회차 이상 필요")
         return
 
-    # stats
-    left, right = st.columns(2)
-    with left:
-        st.subheader("번호 빈도")
-        cnt = flat_numbers(df).value_counts().reindex(range(NUM_MIN, NUM_MAX + 1), fill_value=0)
-        fig = px.bar(x=cnt.index, y=cnt.values, labels={"x": "번호", "y": "출현 횟수"})
-        st.plotly_chart(fig, use_container_width=True)
+    tab_landing, tab_generator, tab_stats, tab_backtest = st.tabs(["랜딩", "추천기", "통계", "백테스트"])
 
-    with right:
-        st.subheader("합계 분포")
-        sums = df[[f"n{i}" for i in range(1, 7)]].sum(axis=1)
-        fig2 = px.histogram(sums, nbins=12, labels={"value": "합계"})
-        st.plotly_chart(fig2, use_container_width=True)
+    with tab_landing:
+        show_landing(df)
 
-    st.subheader("추천 번호")
+    with st.sidebar:
+        st.header("추천 설정")
+        mode = st.selectbox("추천 모드", ["완전 랜덤", "통계 가중 랜덤", "사용자 조건 랜덤"])
+        set_count = st.slider("생성 세트 수", 1, 10, 5)
+        recent_n = st.slider("최근 회차 반영(가중 모드)", 10, 200, 30, 5)
+        alpha_recent = st.slider("최근 가중치", 0.0, 1.0, 0.6, 0.05)
+        seed = st.number_input("랜덤 시드", min_value=0, value=42, step=1)
+
+        st.subheader("사용자 조건 랜덤")
+        odd_min, odd_max = st.slider("홀수 개수", 0, 6, (2, 4))
+        sum_min, sum_max = st.slider("번호 합계", 21, 255, (100, 170))
+        max_consec_pairs = st.slider("연속번호 최대 쌍", 0, 5, 1)
+
+    # generate picks once and reuse across tabs
     rng = np.random.default_rng(int(seed))
-
-    picks = []
+    picks: list[list[int]] = []
     weights = calc_weights(df, recent_n=recent_n, alpha_recent=alpha_recent)
 
     for _ in range(set_count):
@@ -183,22 +226,53 @@ def main():
                 break
         picks.append(p)
 
-    if picks:
-        out_df = pd.DataFrame({"set": range(1, len(picks) + 1), "numbers": [", ".join(map(str, p)) for p in picks]})
-        st.dataframe(out_df, use_container_width=True)
+    with tab_generator:
+        st.subheader("추천 번호")
+        if picks:
+            out_df = pd.DataFrame({"set": range(1, len(picks) + 1), "numbers": [", ".join(map(str, p)) for p in picks]})
+            st.dataframe(out_df, use_container_width=True)
 
-    st.subheader("간단 백테스트 (오락용)")
-    bt_mode = st.selectbox("백테스트 모드", ["완전 랜덤", "통계 가중 랜덤"], index=1)
-    train_ratio = st.slider("학습 구간 비율", 0.5, 0.9, 0.7, 0.05)
-    if st.button("백테스트 실행"):
-        bt = run_backtest(df, bt_mode, train_ratio, int(seed))
-        if bt is None:
-            st.warning("백테스트 데이터가 부족합니다(최소 20회차 권장).")
+            col1, col2, col3 = st.columns(3)
+            with col1:
+                if st.button("추천 세트 저장"):
+                    save_sets(mode, picks, int(seed))
+                    st.success(f"저장 완료: {HISTORY_PATH}")
+            with col2:
+                share_text = build_share_text(mode, picks)
+                st.text_area("공유용 텍스트", value=share_text, height=180)
+            with col3:
+                csv_bytes = out_df.to_csv(index=False).encode("utf-8-sig")
+                st.download_button("CSV 다운로드", data=csv_bytes, file_name="lotto_recommendations.csv", mime="text/csv")
         else:
-            st.write(f"테스트 회차: {bt['test_rounds']}")
-            st.write(f"평균 일치 개수: {bt['avg_match']:.3f}")
-            dist_df = pd.DataFrame({"match_count": list(bt["dist"].keys()), "rounds": list(bt["dist"].values())})
-            st.bar_chart(dist_df.set_index("match_count"))
+            st.info("생성된 추천 세트가 없습니다.")
+
+    with tab_stats:
+        left, right = st.columns(2)
+        with left:
+            st.subheader("번호 빈도")
+            cnt = flat_numbers(df).value_counts().reindex(range(NUM_MIN, NUM_MAX + 1), fill_value=0)
+            fig = px.bar(x=cnt.index, y=cnt.values, labels={"x": "번호", "y": "출현 횟수"})
+            st.plotly_chart(fig, use_container_width=True)
+
+        with right:
+            st.subheader("합계 분포")
+            sums = df[[f"n{i}" for i in range(1, 7)]].sum(axis=1)
+            fig2 = px.histogram(sums, nbins=12, labels={"value": "합계"})
+            st.plotly_chart(fig2, use_container_width=True)
+
+    with tab_backtest:
+        st.subheader("간단 백테스트 (오락용)")
+        bt_mode = st.selectbox("백테스트 모드", ["완전 랜덤", "통계 가중 랜덤"], index=1)
+        train_ratio = st.slider("학습 구간 비율", 0.5, 0.9, 0.7, 0.05)
+        if st.button("백테스트 실행"):
+            bt = run_backtest(df, bt_mode, train_ratio, int(seed))
+            if bt is None:
+                st.warning("백테스트 데이터가 부족합니다(최소 20회차 권장).")
+            else:
+                st.write(f"테스트 회차: {bt['test_rounds']}")
+                st.write(f"평균 일치 개수: {bt['avg_match']:.3f}")
+                dist_df = pd.DataFrame({"match_count": list(bt['dist'].keys()), "rounds": list(bt['dist'].values())})
+                st.bar_chart(dist_df.set_index("match_count"))
 
 
 if __name__ == "__main__":
